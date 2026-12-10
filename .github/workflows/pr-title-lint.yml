@@ -1,0 +1,19 @@
+name: pr-title-lint
+
+# This repository squash-merges PRs (see CONTRIBUTING.md), so the PR title
+# becomes the commit message semantic-release parses to decide the next
+# version. An unconventional title would silently skip the release.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  lint-pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # semantic-release pushes the release commit (CHANGELOG.md,
-      # pyproject.toml, .VERSION) and tag straight to main. Branch protection
+      # semantic-release pushes the release commit (see release.config.js)
+      # and tag straight to main. Branch protection
       # blocks GITHUB_TOKEN, so it runs as the flatcar-infra user with its PAT
       # (BOT_PR_TOKEN org secret), which is an `always` bypass actor on
       # default-branch-protection (flatcar/safe-settings-admin
