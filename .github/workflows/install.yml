@@ -1,0 +1,43 @@
+name: 🔨 Install dependencies
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: 🔨 Install Python ${{ matrix.python-version }}
+    # Portage, the core dependency, only supports POSIX systems.
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+
+      - name: Build package
+        run: |
+          uv build
+
+      - name: Install wheel in isolated venv
+        run: |
+          uv venv .wheel-test-env --python "${{ matrix.python-version }}"
+          uv pip install --python ./.wheel-test-env/bin/python dist/gentoo_security_tool-*.whl
+
+      - name: Verify installed package
+        run: |
+          ./.wheel-test-env/bin/python -c "from gentoo_security_tool.cli import main; print('Package imports successfully')"
+          ./.wheel-test-env/bin/gentoo-security-tool --version

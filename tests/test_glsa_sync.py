@@ -1,0 +1,87 @@
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from helpers import DATA
+
+from gentoo_security_tool.glsa import sync as glsa_sync
+from gentoo_security_tool.glsa.sync import SyncError, head_commit, sync
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+
+def git(directory: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def upstream(tmp_path: Path) -> Path:
+    repo = tmp_path / "upstream"
+    repo.mkdir()
+    git(repo, "init", "--quiet")
+    shutil.copy(DATA / "glsa" / "glsa-200409-14.xml", repo)
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "first")
+    return repo
+
+
+def test_clones_then_updates_to_match_upstream(tmp_path: Path, upstream: Path) -> None:
+    dest = tmp_path / "mirror"
+    first = sync(dest, str(upstream))
+    assert first.cloned and first.file_count == 1
+    assert head_commit(dest) == git(upstream, "rev-parse", "HEAD")
+    unchanged = sync(dest, str(upstream), timeout=None)
+    assert unchanged.old_commit == unchanged.new_commit == first.new_commit
+
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", upstream)
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "second")
+    (dest / "glsa-200409-14.xml").write_text("local edit")
+    (dest / "glsa-untracked.xml").write_text("stray")
+
+    second = sync(dest, str(upstream))
+    assert not second.cloned and second.file_count == 2
+    assert second.old_commit == first.new_commit != second.new_commit
+    assert git(dest, "status", "--porcelain", "--ignored") == ""
+
+
+def test_refuses_a_directory_that_is_not_a_clone(
+    tmp_path: Path, upstream: Path
+) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "keep.txt").write_text("mine")
+    with pytest.raises(SyncError, match="not a git clone"):
+        sync(tmp_path / "data", str(upstream))
+    assert (tmp_path / "data" / "keep.txt").read_text() == "mine"
+
+
+def test_empty_repository_means_the_default(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(glsa_sync, "DEFAULT_REPO_URL", str(upstream))
+    monkeypatch.chdir(tmp_path)
+    assert sync("mirror", "").file_count == 1
+
+
+def test_resolves_relative_repository_paths_from_the_caller(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert sync("mirror", upstream.name).file_count == 1
+    assert sync("mirror", upstream.name).old_commit == head_commit("mirror")
+
+
+def test_reports_git_failures(tmp_path: Path) -> None:
+    with pytest.raises(SyncError, match="git clone failed"):
+        sync(tmp_path / "mirror", str(tmp_path / "missing"))
+
+
+def test_head_commit_of_a_plain_directory(tmp_path: Path) -> None:
+    assert head_commit(tmp_path) is None

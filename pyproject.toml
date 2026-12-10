@@ -1,0 +1,127 @@
+[project]
+name = "gentoo-security-tool"
+version = "0.1.0"
+description = "Match Flatcar release SBOMs against Gentoo GLSAs and Gentoo Bugzilla security reports"
+authors = [
+    { name = "Jan Bronicki", email = "janbronicki@microsoft.com" }
+]
+readme = "README.md"
+requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+
+license = "Apache-2.0"
+
+dependencies = [
+    "click>=8.2",
+    "portage>=3.0.84",
+    "rich>=13.0",
+    "rich-click>=1.8",
+]
+
+[project.scripts]
+gentoo-security-tool = "gentoo_security_tool.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "pytest-mock",
+    "ruff",
+    "mypy",
+    "types-setuptools",
+]
+
+[project.urls]
+Homepage = "https://github.com/flatcar/gentoo-security-tool"
+Repository = "https://github.com/flatcar/gentoo-security-tool"
+Issues = "https://github.com/flatcar/gentoo-security-tool/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gentoo_security_tool"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+fix = true
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    # `ruff format` already reflows code within `line-length`; leftover long
+    # lines are strings, long log/error messages, or argument sequences the
+    # formatter deliberately refuses to break. Flagging them again as a lint
+    # error only produces churn without improving readability.
+    "E501",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+python_files = "test_*.py"
+python_classes = "Test*"
+python_functions = "test_*"
+addopts = [
+    "--cov=gentoo_security_tool",
+    "--cov-report=term-missing",
+    "--cov-report=html",
+    "--cov-report=xml",
+    "--cov-branch",
+]
+
+[tool.coverage.run]
+source = ["src"]
+omit = [
+    "tests/*",
+    "*/__init__.py",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "if self.debug:",
+    "if settings.DEBUG",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if 0:",
+    "if __name__ == .__main__.:",
+]
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+# `tests/` is on pytest's pythonpath, so test modules import each other by
+# their bare names (e.g. `helpers`); resolve them the same way.
+namespace_packages = true
+explicit_package_bases = true
+mypy_path = ["src", "tests"]
+
+# Portage ships no type information.
+[[tool.mypy.overrides]]
+module = "portage.*"
+ignore_missing_imports = true
