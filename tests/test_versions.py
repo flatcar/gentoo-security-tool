@@ -39,6 +39,10 @@ def test_satisfies(version: str, op: str, constraint: str, expected: bool) -> No
         ("1.5", "ge", "1.0[foo]"),
         ("1.5", "ge", "1.0::gentoo"),
         ("1.5", "ge", "1.0*"),
+        ("\u0661", "lt", "1.0"),
+        ("\u0661", "rge", "1.0"),
+        ("1.0\n", "lt", "2.0"),
+        ("1.0", "lt", "\u0662"),
     ],
 )
 def test_satisfies_rejects_what_it_cannot_compare(

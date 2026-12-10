@@ -17,7 +17,9 @@ class VersionError(ValueError):
 
 
 def is_valid(version: str) -> bool:
-    return bool(ververify(version))
+    # ververify's regex matches Unicode digits and a trailing newline, which
+    # the rest of Portage (and Go's ASCII grammar) rejects.
+    return version.isascii() and version.isprintable() and bool(ververify(version))
 
 
 def satisfies(version: str, op: str, constraint: str) -> bool:
