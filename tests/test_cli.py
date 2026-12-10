@@ -159,6 +159,25 @@ def test_bugzilla_sync_refuses_gentoo_and_keeps_the_snapshot(
     assert code == 1 and "bot policy" in err and not snapshot.exists()
 
 
+def test_bugzilla_sync_rejects_an_empty_output_before_searching(
+    write_sbom: Callable[..., Path], serve: Callable[[Handler], Server]
+) -> None:
+    server = serve(lambda _n, _q: EMPTY)
+    code, _, err = run(
+        "bugzilla",
+        "sync",
+        "--sbom",
+        write_sbom(("sys-fs/fuse", "1")),
+        "--base-url",
+        server.url,
+        "--max-age",
+        "0",
+        "-o",
+        "",
+    )
+    assert code == 1 and "must not be empty" in err and server.requests == []
+
+
 def test_bugzilla_match_requires_a_covering_snapshot(
     write_sbom: Callable[..., Path],
     tmp_path: Path,

@@ -52,6 +52,8 @@ def sync(
     A failed search leaves the saved snapshot untouched. Raises
     UnreadableSnapshot if the saved snapshot is invalid and max_age isn't 0.
     """
+    if not str(path).strip():
+        raise BugzillaError("bugzilla sync: snapshot path must not be empty")
     path = Path(path)
     base_url = snapshots.parse_base_url(base_url.rstrip("/") or DEFAULT_BASE_URL)
     names = sorted(set(package_names))

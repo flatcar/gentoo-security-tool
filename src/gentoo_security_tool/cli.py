@@ -209,8 +209,8 @@ def bugzilla() -> None:
 @click.option(
     "-o",
     "--output",
-    type=click.Path(dir_okay=False, path_type=Path),
-    default=Path("bugzilla-data.json"),
+    type=click.Path(dir_okay=False),
+    default="bugzilla-data.json",
     show_default=True,
     help="Snapshot file.",
 )
@@ -237,7 +237,7 @@ def bugzilla() -> None:
 @_reports_errors
 def bugzilla_sync_command(
     sboms: tuple[Path, ...],
-    output: Path,
+    output: str,
     base_url: str,
     timeout: float,
     max_age: float,
