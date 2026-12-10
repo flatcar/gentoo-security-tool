@@ -64,6 +64,29 @@ def test_refuses_a_directory_that_is_not_a_clone(
     assert (tmp_path / "data" / "keep.txt").read_text() == "mine"
 
 
+def test_never_touches_an_enclosing_repository(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    git(project, "init", "--quiet")
+    (project / "main.py").write_text("committed")
+    git(project, "add", ".")
+    git(project, "commit", "--quiet", "-m", "project")
+    (project / "main.py").write_text("uncommitted")
+    project_head = git(project, "rev-parse", "HEAD")
+    (project / "glsa" / ".git").mkdir(parents=True)
+    monkeypatch.setenv("GIT_DIR", str(project / ".git"))
+
+    with pytest.raises(SyncError, match="git fetch failed"):
+        sync(project / "glsa", str(upstream))
+    assert head_commit(project / "glsa") is None
+
+    monkeypatch.delenv("GIT_DIR")
+    assert git(project, "rev-parse", "HEAD") == project_head
+    assert (project / "main.py").read_text() == "uncommitted"
+
+
 def test_empty_repository_means_the_default(
     tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
