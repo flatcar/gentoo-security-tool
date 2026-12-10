@@ -22,7 +22,7 @@ dependencies = [
     "click>=8.2",
     "portage>=3.0.84",
     "rich>=13.0",
-    "rich-click>=1.8",
+    "rich-click>=1.8.6",
 ]
 
 [project.scripts]
