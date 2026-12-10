@@ -106,6 +106,10 @@ class _Git:
             except subprocess.TimeoutExpired as error:
                 _stop(process)
                 raise SyncError(f"glsa sync: git {args[0]} timed out") from error
+            except BaseException:
+                # git runs in its own session, so Ctrl-C doesn't reach it.
+                _stop(process)
+                raise
         return subprocess.CompletedProcess(
             process.args, process.returncode, stdout, stderr
         )

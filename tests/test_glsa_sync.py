@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -79,9 +80,9 @@ def test_resolves_relative_repository_paths_from_the_caller(
     assert sync("mirror", upstream.name).old_commit == head_commit("mirror")
 
 
-def test_timeouts_let_git_clean_up(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def stoppable_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a git on PATH that hangs, and return the file it creates when stopped."""
     stopped = tmp_path / "stopped"
     fake_git = tmp_path / "bin" / "git"
     fake_git.parent.mkdir()
@@ -90,9 +91,28 @@ def test_timeouts_let_git_clean_up(
     )
     fake_git.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake_git.parent}:{os.environ['PATH']}")
+    return stopped
+
+
+def test_timeouts_let_git_clean_up(tmp_path: Path, stoppable_git: Path) -> None:
     with pytest.raises(SyncError, match="timed out"):
         sync(tmp_path / "mirror", "https://example.org/glsa.git", timeout=0.5)
-    assert stopped.exists()
+    assert stoppable_git.exists()
+
+
+def test_interrupts_stop_git(tmp_path: Path, stoppable_git: Path) -> None:
+    def interrupt(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sync(tmp_path / "mirror", "https://example.org/glsa.git", timeout=None)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert stoppable_git.exists()
 
 
 def test_reports_git_failures(tmp_path: Path) -> None:
