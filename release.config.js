@@ -26,7 +26,7 @@ const config = {
     [
       "@semantic-release/git",
       {
-        "assets": ["CHANGELOG.md", "pyproject.toml", ".VERSION"],
+        "assets": ["CHANGELOG.md", "pyproject.toml", "uv.lock", ".VERSION"],
         "message": "chore(Release 🚀): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
       }
     ],
