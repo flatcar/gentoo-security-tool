@@ -1,6 +1,8 @@
 """Keep a local shallow clone of Gentoo's GLSA repository up to date."""
 
+import contextlib
 import os
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -11,6 +13,7 @@ from gentoo_security_tool.glsa.advisory import find_files
 
 DEFAULT_REPO_URL = "https://anongit.gentoo.org/git/data/glsa.git"
 DEFAULT_TIMEOUT_SECONDS = 300
+_STOP_GRACE_SECONDS = 10
 
 
 class SyncError(GentooSecurityError):
@@ -86,19 +89,39 @@ class _Git:
             if remaining <= 0:
                 raise SyncError("glsa sync: timed out")
         try:
-            return subprocess.run(
+            process = subprocess.Popen(
                 ["git", *args],
                 cwd=self.dest,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=remaining,
                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-                check=False,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired as error:
-            raise SyncError(f"glsa sync: git {args[0]} timed out") from error
         except FileNotFoundError as error:
             raise SyncError("glsa sync: git is not installed") from error
+        with process:
+            try:
+                stdout, stderr = process.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired as error:
+                _stop(process)
+                raise SyncError(f"glsa sync: git {args[0]} timed out") from error
+        return subprocess.CompletedProcess(
+            process.args, process.returncode, stdout, stderr
+        )
+
+
+def _stop(process: subprocess.Popen[str]) -> None:
+    # A killed git leaves its lock files behind, which breaks every later sync,
+    # so give git and its helpers a chance to exit cleanly first.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.communicate(timeout=_STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
 
 
 def head_commit(directory: str | Path) -> str | None:

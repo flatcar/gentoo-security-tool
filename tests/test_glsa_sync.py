@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -76,6 +77,22 @@ def test_resolves_relative_repository_paths_from_the_caller(
     monkeypatch.chdir(tmp_path)
     assert sync("mirror", upstream.name).file_count == 1
     assert sync("mirror", upstream.name).old_commit == head_commit("mirror")
+
+
+def test_timeouts_let_git_clean_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped = tmp_path / "stopped"
+    fake_git = tmp_path / "bin" / "git"
+    fake_git.parent.mkdir()
+    fake_git.write_text(
+        f"#!/bin/sh\ntrap 'touch {stopped}; exit 1' TERM\nsleep 30 & wait\n"
+    )
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_git.parent}:{os.environ['PATH']}")
+    with pytest.raises(SyncError, match="timed out"):
+        sync(tmp_path / "mirror", "https://example.org/glsa.git", timeout=0.5)
+    assert stopped.exists()
 
 
 def test_reports_git_failures(tmp_path: Path) -> None:
