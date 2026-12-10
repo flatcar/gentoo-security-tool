@@ -233,7 +233,8 @@ def save(snapshot: Snapshot, path: str | Path) -> None:
 
 def format_time(value: datetime) -> str:
     """Format like Go's time.RFC3339Nano, which flatcar-vex snapshots use."""
-    text = value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0")
+    utc = value.astimezone(UTC).replace(tzinfo=None)
+    text = utc.isoformat(timespec="microseconds").rstrip("0")
     return text.rstrip(".") + "Z"
 
 

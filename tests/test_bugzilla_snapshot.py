@@ -145,6 +145,13 @@ def test_round_trips_in_go_compatible_json(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "text", ["0999-05-01T00:00:00Z", "2026-12-10T19:28:12.5Z", "2026-01-01T00:00:00Z"]
+)
+def test_formats_times_it_can_parse(text: str) -> None:
+    assert snapshot.format_time(snapshot._parse_time(text, "time")) == text
+
+
 def test_loads_go_timestamps_with_nanoseconds(tmp_path: Path) -> None:
     path = tmp_path / "snapshot.json"
     path.write_text(
