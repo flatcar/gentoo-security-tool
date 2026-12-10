@@ -59,7 +59,8 @@ def test_wraps_http_protocol_errors() -> None:
         client.fetch(["dev-libs/foo"], "http://127.0.0.1:9/my bugzilla", pause=0)
 
 
-def test_wraps_unencodable_hosts() -> None:
+def test_wraps_unencodable_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("no_proxy", "*")
     with pytest.raises(BugzillaError, match="label empty"):
         client.fetch(["dev-libs/foo"], "http://bugzilla..example.org", pause=0)
 
@@ -84,6 +85,16 @@ def test_bounds_slow_response_bodies(
     with pytest.raises(BugzillaError, match="timed out"):
         server.fetch(["dev-libs/foo"], timeout=timeout)
     assert time.monotonic() - started < 2
+
+
+def test_loopback_servers_bypass_proxies(
+    serve: Callable[[Handler], Server], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    server = serve(lambda _n, _q: EMPTY)
+    assert server.fetch(["dev-libs/foo"]).bugs == ()
 
 
 def test_refuses_unscoped_searches() -> None:

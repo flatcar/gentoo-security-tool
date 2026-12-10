@@ -6,6 +6,7 @@ the server or grow without limit.
 """
 
 import http.client
+import ipaddress
 import logging
 import time
 import urllib.error
@@ -14,7 +15,7 @@ from datetime import UTC, datetime
 from email.message import Message
 from itertools import batched
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from gentoo_security_tool import _json
 from gentoo_security_tool.bugzilla.snapshot import (
@@ -47,7 +48,25 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_opener = urllib.request.build_opener(_NoRedirects)
+class _DirectLoopback(urllib.request.ProxyHandler):
+    """Use proxies from the environment, except for loopback hosts, as Go does."""
+
+    def proxy_open(
+        self, req: urllib.request.Request, proxy: str, type: str
+    ) -> http.client.HTTPResponse | None:
+        if _is_loopback(urlsplit(req.full_url).hostname or ""):
+            return None
+        response: http.client.HTTPResponse | None = super().proxy_open(req, proxy, type)
+        return response
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def fetch(
@@ -87,6 +106,7 @@ class _Search:
         self.base_url = base_url
         self.pause = pause
         self.deadline = deadline
+        self.opener = urllib.request.build_opener(_NoRedirects, _DirectLoopback)
         self.requests = 0
         self.remaining_bytes = MAX_SNAPSHOT_BYTES
         self.next_request_at = 0.0
@@ -176,7 +196,7 @@ class _Search:
         )
         try:
             timeout = max(0.001, deadline - time.monotonic())
-            with _opener.open(request, timeout=timeout) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 if response.status != 200:
                     raise _http_error(response.status, response.headers)
                 data = _read_limited(response, self.remaining_bytes, deadline)
