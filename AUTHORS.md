@@ -2,7 +2,7 @@
 
 ## Creator
 
-- Jan Bronicki <janbronicki@microsoft.com> ([@John15321](https://github.com/John15321))
+- Jan Bronicki <jan.bronicki.flatcar@gmail.com> ([@John15321](https://github.com/John15321))
 
 ## Contributors
 
