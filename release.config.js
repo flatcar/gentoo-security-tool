@@ -1,3 +1,10 @@
+// The default Angular parser ignores `type!:` headers. Recognise them as
+// breaking changes, so a `feat!:` / `fix(cli)!:` PR title alone triggers a
+// major release and shows up in the release notes.
+const parserOpts = {
+  breakingHeaderPattern: /^(\w*)(?:\((.*)\))?!: (.*)$/,
+};
+
 const config = {
   branches: ['main', 'master'],
 
@@ -5,12 +12,13 @@ const config = {
     [
       "@semantic-release/commit-analyzer",
       {
+        parserOpts,
         "releaseRules": [
           { "type": "major", "release": "major" }
         ]
       }
     ],
-    "@semantic-release/release-notes-generator",
+    ["@semantic-release/release-notes-generator", { parserOpts }],
     [
       "@semantic-release/changelog",
       {
