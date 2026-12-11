@@ -1,6 +1,6 @@
 [project]
 name = "gentoo-security-tool"
-version = "0.1.0"
+version = "1.0.0"
 description = "Match Flatcar release SBOMs against Gentoo GLSAs and Gentoo Bugzilla security reports"
 authors = [
     { name = "Jan Bronicki", email = "jan.bronicki.flatcar@gmail.com" }
