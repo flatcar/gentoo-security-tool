@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from click import unstyle
 from click.testing import CliRunner
 from helpers import DATA, EMPTY, Handler, Response, Server, make_bug, page
 
@@ -26,7 +27,7 @@ def run(*args: str | Path) -> tuple[int, str, str]:
     result = CliRunner().invoke(main, [str(arg) for arg in args])
     if result.exception and not isinstance(result.exception, SystemExit):
         raise result.exception
-    return result.exit_code, result.stdout, result.stderr
+    return result.exit_code, unstyle(result.stdout), unstyle(result.stderr)
 
 
 def test_version() -> None:
@@ -232,9 +233,14 @@ def test_durations(tmp_path: Path, value: str, valid: bool) -> None:
         assert code == 2 and "--timeout" in err
 
 
+@pytest.mark.parametrize("force_color", ["0", "1"])
 def test_bugzilla_sync_explains_how_to_replace_an_unreadable_snapshot(
-    write_sbom: Callable[..., Path], tmp_path: Path
+    write_sbom: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    force_color: str,
 ) -> None:
+    monkeypatch.setenv("FORCE_COLOR", force_color)
     snapshot = tmp_path / "bugzilla.json"
     snapshot.write_text("{}")
     sync: list[str | Path] = [
