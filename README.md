@@ -32,8 +32,60 @@ Package Manager Specification. Portage only supports POSIX systems.
 
 ## Install
 
-Requires Python 3.12 or later, [uv](https://docs.astral.sh/uv/), and `git` for
-`glsa sync`.
+Requires Python 3.12 or later and POSIX (Portage). Git is needed for installation
+from GitHub and for `glsa sync`.
+
+### Standalone CLI with pipx
+
+Install [pipx](https://pipx.pypa.io/stable/how-to/install-pipx.html), then install
+the CLI and its dependencies in an isolated environment:
+
+```bash
+pipx install --python python3 "git+https://github.com/flatcar/gentoo-security-tool.git"
+pipx ensurepath
+```
+
+Use a `python3` interpreter meeting the requirements above. If `ensurepath`
+changes `PATH`, open a new terminal before checking the installation:
+
+```bash
+pipx list
+gentoo-security-tool --help
+```
+
+No checkout, uv or environment activation is needed. Each command's `--help`
+describes its inputs and options.
+
+The Git URL follows the default branch. Append `@<tag-or-commit>` to the URL
+to select a fixed revision; upgrades and reinstalls keep that revision.
+
+#### Upgrade or reinstall
+
+Upgrade from the source used during installation:
+
+```bash
+pipx upgrade gentoo-security-tool
+```
+
+If Git code changed without a package version bump, or the environment needs
+repair, rebuild it from the recorded installation source and options:
+
+```bash
+pipx reinstall gentoo-security-tool
+```
+
+#### Uninstall
+
+```bash
+pipx uninstall gentoo-security-tool
+```
+
+This removes the isolated environment and command, not your advisory snapshots
+or findings files. `pipx list` shows the remaining installed tools.
+
+### Development
+
+For a repository checkout, install [uv](https://docs.astral.sh/uv/) and run:
 
 ```bash
 make dev-install          # or: uv sync --group dev
