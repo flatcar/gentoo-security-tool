@@ -27,6 +27,11 @@ Run `make check` (format, lint, mypy, tests) before every commit; `make fix`
 applies formatting and lint fixes. Tests never touch the network: use the
 `serve` fixture and `tests/helpers.py` fakes.
 
+After CLI or behaviour changes, check the root and affected commands' `--help`
+against their implemented options, defaults, inputs and examples. Execute
+documented examples with test inputs. Full CLI usage belongs in `--help`;
+keep README CLI examples minimal and point readers there.
+
 ## Style
 
 - Comments say why, not what. Docs are short paragraphs, no em-dashes.
