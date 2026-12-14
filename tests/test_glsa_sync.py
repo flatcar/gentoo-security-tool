@@ -79,7 +79,7 @@ def test_never_touches_an_enclosing_repository(
     (project / "glsa" / ".git").mkdir(parents=True)
     monkeypatch.setenv("GIT_DIR", str(project / ".git"))
 
-    with pytest.raises(SyncError, match="git fetch failed"):
+    with pytest.raises(SyncError, match="git rev-parse failed"):
         sync(project / "glsa", str(upstream))
     assert head_commit(project / "glsa") is None
 
@@ -207,6 +207,41 @@ def test_different_repository_and_forced_refresh(
     changed = sync(dest, str(other))
     assert not changed.reused and changed.file_count == 2
     assert not sync(dest, str(other), max_age=0).reused
+
+
+@pytest.mark.parametrize("max_age", [glsa_sync.DEFAULT_MAX_AGE_SECONDS, 0])
+def test_separate_git_directory_reuses_and_refreshes(
+    tmp_path: Path, upstream: Path, max_age: float
+) -> None:
+    dest = tmp_path / "mirror"
+    metadata = tmp_path / "metadata"
+    git(
+        tmp_path,
+        "clone",
+        "--quiet",
+        "--separate-git-dir",
+        str(metadata),
+        str(upstream),
+        str(dest),
+    )
+    assert (dest / ".git").is_file()
+    initial = sync(dest, str(upstream), max_age=max_age)
+    marker = metadata / glsa_sync._CACHE_FILE
+    assert not initial.reused and marker.is_file()
+
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", upstream)
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "second")
+    refreshed = sync(dest, str(upstream), max_age=0)
+    assert not refreshed.reused and refreshed.file_count == 2
+    assert refreshed.new_commit != initial.new_commit
+    assert marker.is_file()
+
+    shutil.rmtree(upstream)
+    assert sync(dest, str(upstream)).reused
+    with pytest.raises(SyncError, match="git fetch failed"):
+        sync(dest, str(upstream), max_age=0)
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize("max_age", [-1, float("nan"), float("inf")])

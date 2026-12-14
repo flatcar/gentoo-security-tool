@@ -97,7 +97,7 @@ def sync(
             dest, False, len(find_files(dest)), old_commit, old_commit, reused=True
         )
     # A failed or interrupted update must not leave a reusable success marker.
-    (dest / ".git" / _CACHE_FILE).unlink(missing_ok=True)
+    git.cache_path().unlink(missing_ok=True)
     git.run("fetch", "--depth=1", "--no-tags", "--", repo_url, "HEAD")
     git.run("reset", "--hard", "--quiet", "FETCH_HEAD")
     git.run("clean", "-ffdx", "--quiet")
@@ -108,7 +108,7 @@ def sync(
 
 def _reusable(git: "_Git", repo_url: str, commit: str, max_age: float) -> bool:
     try:
-        cached = json.loads((git.dest / ".git" / _CACHE_FILE).read_text())
+        cached = json.loads(git.cache_path().read_text())
     except (FileNotFoundError, ValueError, RecursionError):
         return False
     if not isinstance(cached, dict):
@@ -134,7 +134,7 @@ def _reusable(git: "_Git", repo_url: str, commit: str, max_age: float) -> bool:
 def _save_cache(git: "_Git", repo_url: str, result: SyncResult) -> None:
     if not result.file_count or not result.new_commit:
         raise SyncError("glsa sync: mirror contains no advisories or commit")
-    (git.dest / ".git" / _CACHE_FILE).write_text(
+    git.cache_path().write_text(
         json.dumps(
             {
                 "schema_version": 1,
@@ -155,6 +155,12 @@ class _Git:
     def head(self) -> str:
         result = self._run("rev-parse", "--verify", "--quiet", "HEAD")
         return result.stdout.strip() if result.returncode == 0 else ""
+
+    def cache_path(self) -> Path:
+        args = ("rev-parse", "--absolute-git-dir")
+        result = self._run(*args)
+        self._check(args, result)
+        return Path(result.stdout.strip()) / _CACHE_FILE
 
     def run(self, *args: str) -> None:
         self._check(args, self._run(*args))
