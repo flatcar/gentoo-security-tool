@@ -212,11 +212,12 @@ def test_different_repository_and_forced_refresh(
 
 
 @pytest.mark.parametrize("max_age", [glsa_sync.DEFAULT_MAX_AGE_SECONDS, 0])
+@pytest.mark.parametrize("metadata_name", ["metadata", "metadata "])
 def test_separate_git_directory_reuses_and_refreshes(
-    tmp_path: Path, upstream: Path, max_age: float
+    tmp_path: Path, upstream: Path, max_age: float, metadata_name: str
 ) -> None:
     dest = tmp_path / "mirror"
-    metadata = tmp_path / "metadata"
+    metadata = tmp_path / metadata_name
     git(
         tmp_path,
         "clone",
@@ -310,15 +311,17 @@ def test_index_flags_cannot_hide_modified_advisories(
 
 
 def test_marker_does_not_expose_authenticated_source(
-    tmp_path: Path, upstream: Path
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dest = tmp_path / "mirror"
     sync(dest, str(upstream))
     authenticated = "https://user:secret-token@example.invalid/glsa"
-    git(dest, "config", f"url.{upstream}.insteadOf", authenticated)
+    monkeypatch.setattr(
+        glsa_sync._Git, "source_url", lambda self, repo_url: authenticated
+    )
     previous_umask = os.umask(0)
     try:
-        sync(dest, authenticated, max_age=0)
+        sync(dest, str(upstream), max_age=0)
     finally:
         os.umask(previous_umask)
     marker = dest / ".git" / glsa_sync._CACHE_FILE
@@ -371,3 +374,52 @@ def test_mirror_lock_wait_obeys_timeout(tmp_path: Path, upstream: Path) -> None:
         with pytest.raises(SyncError, match="timed out waiting for the mirror lock"):
             sync(dest, str(upstream), timeout=0.1)
     assert sync(dest, str(upstream)).reused
+
+
+def test_moved_mirror_rechecks_its_relative_remote(
+    tmp_path: Path, upstream: Path
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    git(dest, "remote", "set-url", "origin", "../upstream")
+    sync(dest, "origin", max_age=0)
+    other_parent = tmp_path / "moved"
+    other_parent.mkdir()
+    other_source = other_parent / "upstream"
+    shutil.copytree(upstream, other_source)
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other_source)
+    git(other_source, "add", ".")
+    git(other_source, "commit", "--quiet", "-m", "different relative source")
+    moved = Path(shutil.move(dest, other_parent / "mirror"))
+    result = sync(moved, "origin")
+    assert not result.reused and result.file_count == 2
+    assert result.new_commit == head_commit(other_source)
+
+
+@pytest.mark.parametrize("suffix", [" ", "\t", "\r", "\n"])
+def test_whitespace_suffixed_sources_keep_distinct_cache_keys(
+    tmp_path: Path, upstream: Path, suffix: str
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    other = tmp_path / f"upstream{suffix}"
+    shutil.copytree(upstream, other)
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "whitespace source")
+    result = sync(dest, str(other))
+    assert not result.reused and result.file_count == 2
+
+
+@pytest.mark.parametrize("max_age", [glsa_sync.DEFAULT_MAX_AGE_SECONDS, 0])
+def test_non_utf8_tracked_names_do_not_break_sync(
+    tmp_path: Path, upstream: Path, max_age: float
+) -> None:
+    (upstream / os.fsdecode(b"notes-\xff")).write_text("non-UTF-8 filename")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "non-UTF-8 tracked name")
+    dest = tmp_path / "mirror"
+    initial = sync(dest, str(upstream))
+    result = sync(dest, str(upstream), max_age=max_age)
+    assert result.new_commit == initial.new_commit
+    assert result.reused == bool(max_age)

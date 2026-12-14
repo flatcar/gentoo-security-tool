@@ -93,7 +93,11 @@ def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     source_url = git.source_url(repo_url)
     if source_url == repo_url and "://" not in repo_url and ":" not in repo_url:
         repo_url = source_url = str(Path(repo_url).absolute())
-    source_key = hashlib.sha256(source_url.encode()).hexdigest()
+    if "://" not in source_url and (
+        source_url.startswith(("/", "./", "../")) or ":" not in source_url
+    ):
+        source_url = str((git.dest / source_url).absolute())
+    source_key = hashlib.sha256(source_url.encode(errors="surrogateescape")).hexdigest()
     if not (dest / ".git").exists():
         if any(dest.iterdir()):
             raise SyncError(
@@ -201,7 +205,7 @@ class _Git:
         args = ("ls-remote", "--get-url", "--", repo_url)
         result = self._run(*args, pinned=(self.dest / ".git").exists())
         self._check(args, result)
-        return result.stdout.strip()
+        return result.stdout.removesuffix("\n")
 
     def head(self) -> str:
         result = self._run("rev-parse", "--verify", "--quiet", "HEAD")
@@ -211,7 +215,7 @@ class _Git:
         args = ("rev-parse", "--absolute-git-dir")
         result = self._run(*args)
         self._check(args, result)
-        return Path(result.stdout.strip()) / _CACHE_FILE
+        return Path(result.stdout.removesuffix("\n")) / _CACHE_FILE
 
     def run(self, *args: str) -> None:
         self._check(args, self._run(*args))
@@ -235,12 +239,12 @@ class _Git:
             if remaining <= 0:
                 raise SyncError("glsa sync: timed out")
         try:
+            # Text-mode newline translation would change valid Git paths.
             process = subprocess.Popen(
                 ["git", *args],
                 cwd=self.dest,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
                 env=self._environment(pinned),
                 start_new_session=True,
             )
@@ -257,7 +261,10 @@ class _Git:
                 _stop(process)
                 raise
         return subprocess.CompletedProcess(
-            process.args, process.returncode, stdout, stderr
+            process.args,
+            process.returncode,
+            stdout.decode(errors="surrogateescape"),
+            stderr.decode(errors="surrogateescape"),
         )
 
     def _environment(self, pinned: bool) -> dict[str, str]:
@@ -276,7 +283,7 @@ class _Git:
         return environment
 
 
-def _stop(process: subprocess.Popen[str]) -> None:
+def _stop(process: subprocess.Popen[bytes]) -> None:
     # A killed git leaves its lock files behind, which breaks every later sync,
     # so give git and its helpers a chance to exit cleanly first.
     with contextlib.suppress(ProcessLookupError):
