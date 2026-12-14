@@ -713,3 +713,30 @@ def test_cache_checks_ctime_when_git_configuration_ignores_it(
     assert git(dest, "config", "core.checkStat") == check_stat
     shutil.rmtree(upstream)
     assert sync(dest, str(upstream)).reused
+
+
+@pytest.mark.parametrize("configure_before_clone", [True, False])
+@pytest.mark.parametrize("max_age", [0, glsa_sync.DEFAULT_MAX_AGE_SECONDS])
+def test_inherited_ignore_stat_does_not_create_hidden_index_entries(
+    tmp_path: Path,
+    upstream: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configure_before_clone: bool,
+    max_age: float,
+) -> None:
+    dest = tmp_path / "mirror"
+    if not configure_before_clone:
+        sync(dest, str(upstream))
+        (dest / "glsa-200409-14.xml").write_text("local edit")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global-config"))
+    git(tmp_path, "config", "--global", "core.ignoreStat", "true")
+
+    refreshed = sync(dest, str(upstream), max_age=max_age)
+    assert not refreshed.reused
+    assert refreshed.cloned is configure_before_clone
+    assert (dest / "glsa-200409-14.xml").read_bytes() == (
+        upstream / "glsa-200409-14.xml"
+    ).read_bytes()
+    assert git(dest, "config", "core.ignoreStat") == "true"
+    shutil.rmtree(upstream)
+    assert sync(dest, str(upstream)).reused

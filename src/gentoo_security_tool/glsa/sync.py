@@ -294,6 +294,8 @@ class _Git:
                     "core.trustctime=true",
                     "-c",
                     "core.checkStat=default",
+                    "-c",
+                    "core.ignoreStat=false",
                     *args,
                 ],
                 cwd=self.dest,
