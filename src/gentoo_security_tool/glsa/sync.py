@@ -1,6 +1,8 @@
 """Keep a local shallow clone of Gentoo's GLSA repository up to date."""
 
 import contextlib
+import json
+import math
 import os
 import signal
 import subprocess
@@ -13,6 +15,8 @@ from gentoo_security_tool.glsa.advisory import find_files
 
 DEFAULT_REPO_URL = "https://anongit.gentoo.org/git/data/glsa.git"
 DEFAULT_TIMEOUT_SECONDS = 300
+DEFAULT_MAX_AGE_SECONDS = 24 * 3600
+_CACHE_FILE = "gentoo-security-tool-sync.json"
 _STOP_GRACE_SECONDS = 10
 # Variables that would make git operate on some other repository than dest.
 _REPOSITORY_ENV_VARS = frozenset(
@@ -46,24 +50,31 @@ class SyncResult:
     file_count: int
     old_commit: str
     new_commit: str
+    reused: bool = False
 
 
 def sync(
     dest: str | Path,
     repo_url: str = DEFAULT_REPO_URL,
     timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
+    *,
+    max_age: float = DEFAULT_MAX_AGE_SECONDS,
 ) -> SyncResult:
     """Clone repo_url into dest, or make an existing clone match it exactly.
 
     An update discards local changes and removes untracked files. An empty
     repo_url means DEFAULT_REPO_URL, and a timeout of None means no limit.
+    A clean mirror from the same source younger than max_age seconds is reused
+    without contacting upstream. Set max_age to 0 to force an update.
     """
     if not str(dest).strip():
         raise SyncError("glsa sync: dest must not be empty")
+    if not math.isfinite(max_age) or max_age < 0:
+        raise SyncError("glsa sync: max_age must be finite and nonnegative")
     dest = Path(dest)
     if not repo_url.strip():
         repo_url = DEFAULT_REPO_URL
-    if "://" not in repo_url and Path(repo_url).exists():
+    if "://" not in repo_url and (":" not in repo_url or Path(repo_url).exists()):
         # git runs inside dest, where a relative path would mean something else.
         repo_url = str(Path(repo_url).absolute())
     git = _Git(dest, deadline=None if timeout is None else time.monotonic() + timeout)
@@ -76,13 +87,64 @@ def sync(
             )
         dest.mkdir(parents=True, exist_ok=True)
         git.run_unpinned("clone", "--depth=1", "--single-branch", "--", repo_url, ".")
-        return SyncResult(dest, True, len(find_files(dest)), "", git.head())
+        result = SyncResult(dest, True, len(find_files(dest)), "", git.head())
+        _save_cache(git, repo_url, result)
+        return result
 
     old_commit = git.head()
+    if max_age and _reusable(git, repo_url, old_commit, max_age):
+        return SyncResult(
+            dest, False, len(find_files(dest)), old_commit, old_commit, reused=True
+        )
+    # A failed or interrupted update must not leave a reusable success marker.
+    (dest / ".git" / _CACHE_FILE).unlink(missing_ok=True)
     git.run("fetch", "--depth=1", "--no-tags", "--", repo_url, "HEAD")
     git.run("reset", "--hard", "--quiet", "FETCH_HEAD")
     git.run("clean", "-ffdx", "--quiet")
-    return SyncResult(dest, False, len(find_files(dest)), old_commit, git.head())
+    result = SyncResult(dest, False, len(find_files(dest)), old_commit, git.head())
+    _save_cache(git, repo_url, result)
+    return result
+
+
+def _reusable(git: "_Git", repo_url: str, commit: str, max_age: float) -> bool:
+    try:
+        cached = json.loads((git.dest / ".git" / _CACHE_FILE).read_text())
+    except (FileNotFoundError, ValueError, RecursionError):
+        return False
+    if not isinstance(cached, dict):
+        return False
+    fetched_at = cached.get("fetched_at")
+    if (
+        cached.get("schema_version") != 1
+        or cached.get("repo_url") != repo_url
+        or not commit
+        or cached.get("commit") != commit
+        or not isinstance(fetched_at, int | float)
+        or isinstance(fetched_at, bool)
+        or not 0 < fetched_at <= time.time()
+        or not 0 <= time.time() - fetched_at < max_age
+        or not find_files(git.dest)
+    ):
+        return False
+    status = git._run("status", "--porcelain", "--untracked-files=all", "--ignored")
+    git._check(("status",), status)
+    return not status.stdout
+
+
+def _save_cache(git: "_Git", repo_url: str, result: SyncResult) -> None:
+    if not result.file_count or not result.new_commit:
+        raise SyncError("glsa sync: mirror contains no advisories or commit")
+    (git.dest / ".git" / _CACHE_FILE).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repo_url": repo_url,
+                "commit": result.new_commit,
+                "fetched_at": time.time(),
+            }
+        )
+        + "\n"
+    )
 
 
 class _Git:

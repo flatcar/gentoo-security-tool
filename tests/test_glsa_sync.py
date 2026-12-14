@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import signal
@@ -145,3 +146,70 @@ def test_reports_git_failures(tmp_path: Path) -> None:
 
 def test_head_commit_of_a_plain_directory(tmp_path: Path) -> None:
     assert head_commit(tmp_path) is None
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_fresh_mirror_never_contacts_upstream(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = upstream.name if relative else str(upstream)
+    dest = tmp_path / "mirror"
+    first = sync(dest, source)
+    shutil.rmtree(upstream)
+    reused = sync(dest, source)
+    assert reused.reused and reused.new_commit == first.new_commit
+    with pytest.raises(SyncError, match="git fetch failed"):
+        sync(dest, source, max_age=0)
+    with pytest.raises(SyncError, match="git fetch failed"):
+        sync(dest, source)
+
+
+@pytest.mark.parametrize(
+    "damage", ["expired", "future", "malformed", "missing", "edited", "deleted", "head"]
+)
+def test_unusable_mirrors_are_refreshed(
+    tmp_path: Path, upstream: Path, damage: str
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    marker = dest / ".git" / glsa_sync._CACHE_FILE
+    if damage in ("expired", "future"):
+        cached = json.loads(marker.read_text())
+        cached["fetched_at"] += -86400 if damage == "expired" else 86400
+        marker.write_text(json.dumps(cached))
+    elif damage == "malformed":
+        marker.write_text("{")
+    elif damage == "missing":
+        marker.unlink()
+    elif damage == "edited":
+        (dest / "glsa-200409-14.xml").write_text("<invalid")
+    elif damage == "deleted":
+        (dest / "glsa-200409-14.xml").unlink()
+    else:
+        (dest / "new").write_text("different head")
+        git(dest, "add", ".")
+        git(dest, "commit", "--quiet", "-m", "local")
+    assert not sync(dest, str(upstream)).reused
+    assert sync(dest, str(upstream)).reused
+
+
+def test_different_repository_and_forced_refresh(
+    tmp_path: Path, upstream: Path
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    other = tmp_path / "other"
+    shutil.copytree(upstream, other)
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "second source")
+    changed = sync(dest, str(other))
+    assert not changed.reused and changed.file_count == 2
+    assert not sync(dest, str(other), max_age=0).reused
+
+
+@pytest.mark.parametrize("max_age", [-1, float("nan"), float("inf")])
+def test_rejects_invalid_freshness(tmp_path: Path, max_age: float) -> None:
+    with pytest.raises(SyncError, match="max_age"):
+        sync(tmp_path / "mirror", max_age=max_age)
