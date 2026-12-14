@@ -116,9 +116,12 @@ than `--max-age` is reused without contacting upstream. Both sync commands
 default to a day of freshness; `--max-age 0` forces fresh upstream data and
 never falls back to stale data on failure. GLSA freshness is recorded only
 after a successful sync, separately from advisory commit dates.
+An initial clone is followed by a fetch using its initialized configuration,
+so conditional Git URL rewrites agree with the recorded source fingerprint.
 Concurrent syncs of one mirror are serialized. Clear any `assume-unchanged` or
 `skip-worktree` index flags before syncing, since Git can otherwise hide local
 advisory edits. Source identities are stored as fingerprints, not URLs.
+Git replacement refs are ignored when validating and updating mirrors.
 Symlinked advisories and advisories inside initialized submodules are rejected
 because a clean top-level Git tree does not establish their contents.
 `glsa match` fails if any GLSA file is invalid;

@@ -142,6 +142,74 @@ def test_new_mirror_source_resolution_matches_clone_configuration(
     assert sync(dest, str(other)).reused
 
 
+@pytest.mark.parametrize("condition", ["gitdir", "onbranch"])
+def test_clone_cache_uses_initialized_repository_source(
+    tmp_path: Path,
+    upstream: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    condition: str,
+) -> None:
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", str(upstream), str(other))
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "different source")
+    dest = tmp_path / "mirror"
+    conditional = tmp_path / "conditional-config"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global-config"))
+    selector = (
+        f"gitdir:{dest}/.git"
+        if condition == "gitdir"
+        else f"onbranch:{git(upstream, 'branch', '--show-current')}"
+    )
+    git(tmp_path, "config", "--global", f"includeIf.{selector}.path", str(conditional))
+    git(
+        tmp_path,
+        "config",
+        "--file",
+        str(conditional),
+        f"url.{other}.insteadOf",
+        str(upstream),
+    )
+
+    first = sync(dest, str(upstream))
+    assert first.cloned
+    assert first.new_commit == git(other, "rev-parse", "HEAD")
+    conditional.unlink()
+    refreshed = sync(dest, str(upstream))
+    assert not refreshed.reused
+    assert refreshed.new_commit == git(upstream, "rev-parse", "HEAD")
+    shutil.rmtree(upstream)
+    assert sync(dest, str(upstream)).reused
+
+
+@pytest.mark.parametrize("max_age", [0, glsa_sync.DEFAULT_MAX_AGE_SECONDS])
+def test_replacement_refs_cannot_change_cached_or_fetched_advisories(
+    tmp_path: Path, upstream: Path, max_age: float
+) -> None:
+    dest = tmp_path / "mirror"
+    first = sync(dest, str(upstream))
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", str(upstream), str(other))
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "replacement tree")
+    git(dest, "fetch", "--quiet", str(other), "HEAD")
+    replacement = git(other, "rev-parse", "HEAD")
+    git(dest, "replace", first.new_commit, replacement)
+    git(dest, "reset", "--hard", "--quiet", "HEAD")
+    assert git(dest, "rev-parse", "HEAD") == first.new_commit
+    assert git(dest, "status", "--porcelain") == ""
+    assert (dest / "glsa-202604-03.xml").exists()
+
+    refreshed = sync(dest, str(upstream), max_age=max_age)
+    assert not refreshed.reused
+    assert refreshed.new_commit == first.new_commit
+    assert not (dest / "glsa-202604-03.xml").exists()
+    shutil.rmtree(upstream)
+    assert sync(dest, str(upstream)).reused
+
+
 @pytest.fixture
 def stoppable_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Put a git on PATH that hangs, and return the file it creates when stopped."""

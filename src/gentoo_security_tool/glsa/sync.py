@@ -88,6 +88,16 @@ def sync(
 
 def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     dest = git.dest
+    cloned = not (dest / ".git").exists()
+    if cloned:
+        if any(dest.iterdir()):
+            raise SyncError(
+                f"glsa sync: {dest} is not empty and not a git clone; "
+                "choose an empty or new directory"
+            )
+        git.run_unpinned("clone", "--depth=1", "--single-branch", "--", repo_url, ".")
+    # Conditional config can change source resolution after clone initializes Git.
+    # Resolve and fetch in the same repository context before recording freshness.
     source_url = git.source_url(repo_url)
     caller_source = None
     if (
@@ -109,18 +119,7 @@ def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
         source_keys.add(
             hashlib.sha256(caller_source.encode(errors="surrogateescape")).hexdigest()
         )
-    if not (dest / ".git").exists():
-        if any(dest.iterdir()):
-            raise SyncError(
-                f"glsa sync: {dest} is not empty and not a git clone; "
-                "choose an empty or new directory"
-            )
-        git.run_unpinned("clone", "--depth=1", "--single-branch", "--", repo_url, ".")
-        result = SyncResult(dest, True, len(find_files(dest)), "", git.head())
-        _save_cache(git, source_key, result)
-        return result
-
-    old_commit = git.head()
+    old_commit = "" if cloned else git.head()
     flags = git._run("ls-files", "-v", "-z")
     git._check(("ls-files",), flags)
     if any(
@@ -139,7 +138,7 @@ def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     git.run("fetch", "--depth=1", "--no-tags", "--", repo_url, "HEAD")
     git.run("reset", "--hard", "--quiet", "FETCH_HEAD")
     git.run("clean", "-ffdx", "--quiet")
-    result = SyncResult(dest, False, len(find_files(dest)), old_commit, git.head())
+    result = SyncResult(dest, cloned, len(find_files(dest)), old_commit, git.head())
     _save_cache(git, source_key, result)
     return result
 
@@ -329,6 +328,7 @@ class _Git:
             if name not in _REPOSITORY_ENV_VARS
         }
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment["GIT_NO_REPLACE_OBJECTS"] = "1"
         if pinned:
             # Without these, git searches parent directories when dest/.git is
             # broken and would reset and clean an enclosing repository.
