@@ -329,14 +329,16 @@ def test_marker_does_not_expose_authenticated_source(
     assert marker.stat().st_mode & 0o777 == 0o600
 
 
-def test_explicit_relative_colon_source_stays_reusable_when_missing(
-    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("source", ["./upstream:glsa", "sources/upstream:glsa"])
+def test_relative_colon_source_stays_reusable_when_missing(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
-    colon_source = upstream.rename(tmp_path / "upstream:glsa")
+    (tmp_path / source).parent.mkdir(parents=True, exist_ok=True)
+    colon_source = upstream.rename(tmp_path / source)
     monkeypatch.chdir(tmp_path)
-    sync("mirror", "./upstream:glsa")
+    sync("mirror", source)
     shutil.rmtree(colon_source)
-    assert sync("mirror", "./upstream:glsa").reused
+    assert sync("mirror", source).reused
 
 
 def test_configured_remote_names_follow_their_current_source(
@@ -356,15 +358,18 @@ def test_configured_remote_names_follow_their_current_source(
     assert sync(dest, "origin").reused
 
 
-def test_colon_free_url_aliases_remain_valid_fetch_sources(
-    tmp_path: Path, upstream: Path
+@pytest.mark.parametrize(
+    "alias", ["glsa-alias", "git@example.invalid:glsa", "gentoo/glsa"]
+)
+def test_git_url_aliases_remain_valid_fetch_sources(
+    tmp_path: Path, upstream: Path, alias: str
 ) -> None:
     dest = tmp_path / "mirror"
     sync(dest, str(upstream))
-    git(dest, "config", f"url.{upstream}.insteadOf", "glsa-alias")
-    assert not sync(dest, "glsa-alias", max_age=0).reused
+    git(dest, "config", f"url.{upstream}.insteadOf", alias)
+    assert not sync(dest, alias, max_age=0).reused
     shutil.rmtree(upstream)
-    assert sync(dest, "glsa-alias").reused
+    assert sync(dest, alias).reused
 
 
 def test_mirror_lock_wait_obeys_timeout(tmp_path: Path, upstream: Path) -> None:
@@ -377,20 +382,27 @@ def test_mirror_lock_wait_obeys_timeout(tmp_path: Path, upstream: Path) -> None:
 
 
 @pytest.mark.parametrize("stable_symlink", [False, True])
+@pytest.mark.parametrize("remote_url", ["../upstream", "support/../../upstream:glsa"])
 def test_moved_mirror_rechecks_its_relative_remote(
-    tmp_path: Path, upstream: Path, stable_symlink: bool
+    tmp_path: Path, upstream: Path, stable_symlink: bool, remote_url: str
 ) -> None:
+    if ":" in remote_url:
+        (upstream / "support").mkdir()
+        (upstream / "support" / "keep").touch()
+        git(upstream, "add", ".")
+        git(upstream, "commit", "--quiet", "-m", "tracked support directory")
+        upstream = upstream.rename(tmp_path / "upstream:glsa")
     dest = tmp_path / "mirror"
     sync(dest, str(upstream))
     requested_dest = dest
     if stable_symlink:
         requested_dest = tmp_path / "mirror-link"
         requested_dest.symlink_to(dest, target_is_directory=True)
-    git(dest, "remote", "set-url", "origin", "../upstream")
+    git(dest, "remote", "set-url", "origin", remote_url)
     sync(requested_dest, "origin", max_age=0)
     other_parent = tmp_path / "moved"
     other_parent.mkdir()
-    other_source = other_parent / "upstream"
+    other_source = other_parent / upstream.name
     shutil.copytree(upstream, other_source)
     shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other_source)
     git(other_source, "add", ".")
@@ -435,3 +447,45 @@ def test_non_utf8_tracked_names_do_not_break_sync(
     result = sync(dest, str(upstream), max_age=max_age)
     assert result.new_commit == initial.new_commit
     assert result.reused == bool(max_age)
+
+
+@pytest.mark.parametrize("broken_target", [False, True])
+def test_does_not_cache_symlinked_advisories(
+    tmp_path: Path, upstream: Path, broken_target: bool
+) -> None:
+    target = tmp_path / "external.xml"
+    shutil.copy(DATA / "glsa" / "glsa-200409-14.xml", target)
+    advisory = upstream / "glsa-200409-14.xml"
+    advisory.unlink()
+    advisory.symlink_to(target)
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "symlinked advisory")
+    if broken_target:
+        target.unlink()
+    dest = tmp_path / "mirror"
+    with pytest.raises(SyncError, match="symlinked advisory"):
+        sync(dest, str(upstream))
+    assert not (dest / ".git" / glsa_sync._CACHE_FILE).exists()
+
+
+def test_legacy_cache_cannot_reuse_external_advisory_targets(
+    tmp_path: Path, upstream: Path
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    target = tmp_path / "external.xml"
+    advisory = dest / "glsa-200409-14.xml"
+    shutil.copy(advisory, target)
+    advisory.unlink()
+    advisory.symlink_to(target)
+    git(dest, "add", ".")
+    git(dest, "commit", "--quiet", "-m", "legacy cached symlink")
+    marker = dest / ".git" / glsa_sync._CACHE_FILE
+    cached = json.loads(marker.read_text())
+    cached["commit"] = head_commit(dest)
+    marker.write_text(json.dumps(cached))
+    target.write_text("<changed external target")
+    assert git(dest, "status", "--porcelain") == ""
+    shutil.rmtree(upstream)
+    with pytest.raises(SyncError, match="symlinked advisory"):
+        sync(dest, str(upstream))

@@ -77,9 +77,7 @@ def sync(
     dest = Path(dest)
     if not repo_url.strip():
         repo_url = DEFAULT_REPO_URL
-    if "://" not in repo_url and (
-        repo_url.startswith(("/", "./", "../")) or Path(repo_url).exists()
-    ):
+    if _is_local_source(repo_url) and Path(repo_url).exists():
         # git runs inside dest, where a relative path would mean something else.
         repo_url = str(Path(repo_url).absolute())
     git = _Git(dest, deadline=None if timeout is None else time.monotonic() + timeout)
@@ -91,11 +89,9 @@ def sync(
 def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     dest = git.dest
     source_url = git.source_url(repo_url)
-    if source_url == repo_url and "://" not in repo_url and ":" not in repo_url:
+    if source_url == repo_url and _is_local_source(repo_url):
         repo_url = source_url = str(Path(repo_url).absolute())
-    if "://" not in source_url and (
-        source_url.startswith(("/", "./", "../")) or ":" not in source_url
-    ):
+    if _is_local_source(source_url):
         source_url = str((git.dest.resolve() / source_url).absolute())
     source_key = hashlib.sha256(source_url.encode(errors="surrogateescape")).hexdigest()
     if not (dest / ".git").exists():
@@ -133,6 +129,22 @@ def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     return result
 
 
+def _is_local_source(source: str) -> bool:
+    """Distinguish Git's POSIX local paths from URL and scp transports."""
+    colon = source.find(":")
+    slash = source.find("/")
+    return colon < 0 or 0 <= slash < colon
+
+
+def _reject_symlinked_advisories(dest: Path) -> None:
+    for path in sorted(dest.rglob("glsa-*.xml")):
+        relative = path.relative_to(dest)
+        if ".git" not in relative.parts and path.is_symlink():
+            raise SyncError(
+                f"glsa sync: symlinked advisory {relative} cannot be cached"
+            )
+
+
 def _reusable(git: "_Git", source_key: str, commit: str, max_age: float) -> bool:
     try:
         cached = json.loads(git.cache_path().read_text())
@@ -155,10 +167,14 @@ def _reusable(git: "_Git", source_key: str, commit: str, max_age: float) -> bool
         return False
     status = git._run("status", "--porcelain", "--untracked-files=all", "--ignored")
     git._check(("status",), status)
-    return not status.stdout
+    if status.stdout:
+        return False
+    _reject_symlinked_advisories(git.dest)
+    return True
 
 
 def _save_cache(git: "_Git", source_key: str, result: SyncResult) -> None:
+    _reject_symlinked_advisories(git.dest)
     if not result.file_count or not result.new_commit:
         raise SyncError("glsa sync: mirror contains no advisories or commit")
     descriptor = os.open(git.cache_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

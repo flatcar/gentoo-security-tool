@@ -119,6 +119,7 @@ after a successful sync, separately from advisory commit dates.
 Concurrent syncs of one mirror are serialized. Clear any `assume-unchanged` or
 `skip-worktree` index flags before syncing, since Git can otherwise hide local
 advisory edits. Source identities are stored as fingerprints, not URLs.
+Symlinked advisories are rejected because Git cannot track their target contents.
 `glsa match` fails if any GLSA file is invalid;
 `--allow-glsa-errors` skips such files and lists them in the output, but still fails if none parse.
 
