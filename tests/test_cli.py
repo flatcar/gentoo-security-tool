@@ -94,6 +94,7 @@ def test_glsa_sync_rejects_an_empty_dest() -> None:
     assert code == 1 and "dest must not be empty" in err
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_glsa_sync_reuses_and_forces_refresh(tmp_path: Path) -> None:
     from test_glsa_sync import git
 
