@@ -1,12 +1,15 @@
 """Keep a local shallow clone of Gentoo's GLSA repository up to date."""
 
 import contextlib
+import fcntl
+import hashlib
 import json
 import math
 import os
 import signal
 import subprocess
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,25 +77,45 @@ def sync(
     dest = Path(dest)
     if not repo_url.strip():
         repo_url = DEFAULT_REPO_URL
-    if "://" not in repo_url and (":" not in repo_url or Path(repo_url).exists()):
+    if "://" not in repo_url and (
+        repo_url.startswith(("/", "./", "../")) or Path(repo_url).exists()
+    ):
         # git runs inside dest, where a relative path would mean something else.
         repo_url = str(Path(repo_url).absolute())
     git = _Git(dest, deadline=None if timeout is None else time.monotonic() + timeout)
+    dest.mkdir(parents=True, exist_ok=True)
+    with git.locked():
+        return _sync(git, repo_url, max_age)
 
+
+def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
+    dest = git.dest
+    source_url = git.source_url(repo_url)
+    if source_url == repo_url and "://" not in repo_url and ":" not in repo_url:
+        repo_url = source_url = str(Path(repo_url).absolute())
+    source_key = hashlib.sha256(source_url.encode()).hexdigest()
     if not (dest / ".git").exists():
-        if dest.exists() and any(dest.iterdir()):
+        if any(dest.iterdir()):
             raise SyncError(
                 f"glsa sync: {dest} is not empty and not a git clone; "
                 "choose an empty or new directory"
             )
-        dest.mkdir(parents=True, exist_ok=True)
         git.run_unpinned("clone", "--depth=1", "--single-branch", "--", repo_url, ".")
         result = SyncResult(dest, True, len(find_files(dest)), "", git.head())
-        _save_cache(git, repo_url, result)
+        _save_cache(git, source_key, result)
         return result
 
     old_commit = git.head()
-    if max_age and _reusable(git, repo_url, old_commit, max_age):
+    flags = git._run("ls-files", "-v", "-z")
+    git._check(("ls-files",), flags)
+    if any(
+        entry and (entry[0].islower() or entry[0] == "S")
+        for entry in flags.stdout.split("\0")
+    ):
+        raise SyncError(
+            "glsa sync: clear assume-unchanged and skip-worktree index flags before syncing"
+        )
+    if max_age and _reusable(git, source_key, old_commit, max_age):
         return SyncResult(
             dest, False, len(find_files(dest)), old_commit, old_commit, reused=True
         )
@@ -102,11 +125,11 @@ def sync(
     git.run("reset", "--hard", "--quiet", "FETCH_HEAD")
     git.run("clean", "-ffdx", "--quiet")
     result = SyncResult(dest, False, len(find_files(dest)), old_commit, git.head())
-    _save_cache(git, repo_url, result)
+    _save_cache(git, source_key, result)
     return result
 
 
-def _reusable(git: "_Git", repo_url: str, commit: str, max_age: float) -> bool:
+def _reusable(git: "_Git", source_key: str, commit: str, max_age: float) -> bool:
     try:
         cached = json.loads(git.cache_path().read_text())
     except (FileNotFoundError, ValueError, RecursionError):
@@ -115,8 +138,8 @@ def _reusable(git: "_Git", repo_url: str, commit: str, max_age: float) -> bool:
         return False
     fetched_at = cached.get("fetched_at")
     if (
-        cached.get("schema_version") != 1
-        or cached.get("repo_url") != repo_url
+        cached.get("schema_version") != 2
+        or cached.get("source_key") != source_key
         or not commit
         or cached.get("commit") != commit
         or not isinstance(fetched_at, int | float)
@@ -131,26 +154,54 @@ def _reusable(git: "_Git", repo_url: str, commit: str, max_age: float) -> bool:
     return not status.stdout
 
 
-def _save_cache(git: "_Git", repo_url: str, result: SyncResult) -> None:
+def _save_cache(git: "_Git", source_key: str, result: SyncResult) -> None:
     if not result.file_count or not result.new_commit:
         raise SyncError("glsa sync: mirror contains no advisories or commit")
-    git.cache_path().write_text(
-        json.dumps(
+    descriptor = os.open(git.cache_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as marker:
+        os.fchmod(marker.fileno(), 0o600)
+        json.dump(
             {
-                "schema_version": 1,
-                "repo_url": repo_url,
+                "schema_version": 2,
+                "source_key": source_key,
                 "commit": result.new_commit,
                 "fetched_at": time.time(),
-            }
+            },
+            marker,
         )
-        + "\n"
-    )
+        marker.write("\n")
 
 
 class _Git:
     def __init__(self, dest: Path, deadline: float | None) -> None:
         self.dest = dest
         self.deadline = deadline
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[None]:
+        # A directory lock also covers initial clones, without adding worktree files.
+        descriptor = os.open(self.dest, os.O_RDONLY)
+        try:
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if self.deadline is not None and time.monotonic() >= self.deadline:
+                        raise SyncError(
+                            "glsa sync: timed out waiting for the mirror lock"
+                        ) from None
+                    time.sleep(0.05)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def source_url(self, repo_url: str) -> str:
+        """Resolve remote names and insteadOf aliases without contacting upstream."""
+        args = ("ls-remote", "--get-url", "--", repo_url)
+        result = self._run(*args, pinned=(self.dest / ".git").exists())
+        self._check(args, result)
+        return result.stdout.strip()
 
     def head(self) -> str:
         result = self._run("rev-parse", "--verify", "--quiet", "HEAD")

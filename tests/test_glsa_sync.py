@@ -3,6 +3,8 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -79,7 +81,7 @@ def test_never_touches_an_enclosing_repository(
     (project / "glsa" / ".git").mkdir(parents=True)
     monkeypatch.setenv("GIT_DIR", str(project / ".git"))
 
-    with pytest.raises(SyncError, match="git rev-parse failed"):
+    with pytest.raises(SyncError, match="git .* failed"):
         sync(project / "glsa", str(upstream))
     assert head_commit(project / "glsa") is None
 
@@ -248,3 +250,124 @@ def test_separate_git_directory_reuses_and_refreshes(
 def test_rejects_invalid_freshness(tmp_path: Path, max_age: float) -> None:
     with pytest.raises(SyncError, match="max_age"):
         sync(tmp_path / "mirror", max_age=max_age)
+
+
+def test_concurrent_sources_cannot_share_fetch_head(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+    shutil.copytree(upstream, other)
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "other source")
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    first_fetched = threading.Event()
+    second_started = threading.Event()
+    second_finished = threading.Event()
+    original = glsa_sync._Git.run
+
+    def interleave(self: glsa_sync._Git, *args: str) -> None:
+        original(self, *args)
+        if args[0] == "fetch" and str(upstream) in args:
+            first_fetched.set()
+            assert second_started.wait(5)
+            second_finished.wait(1)
+
+    def second_sync() -> glsa_sync.SyncResult:
+        second_started.set()
+        try:
+            return sync(dest, str(other), max_age=0)
+        finally:
+            second_finished.set()
+
+    monkeypatch.setattr(glsa_sync._Git, "run", interleave)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(sync, dest, str(upstream), max_age=0)
+        assert first_fetched.wait(5)
+        second = executor.submit(second_sync)
+        assert first.result(timeout=10).new_commit == head_commit(upstream)
+        assert second.result(timeout=10).new_commit == head_commit(other)
+    assert sync(dest, str(other)).reused
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_index_flags_cannot_hide_modified_advisories(
+    tmp_path: Path, upstream: Path, flag: str
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    advisory = dest / "glsa-200409-14.xml"
+    original = advisory.read_bytes()
+    git(dest, "update-index", flag, advisory.name)
+    advisory.write_text("<local edit")
+    assert git(dest, "status", "--porcelain") == ""
+    with pytest.raises(SyncError, match="index flags"):
+        sync(dest, str(upstream))
+    git(dest, "update-index", flag.replace("--", "--no-", 1), advisory.name)
+    assert not sync(dest, str(upstream)).reused
+    assert advisory.read_bytes() == original
+
+
+def test_marker_does_not_expose_authenticated_source(
+    tmp_path: Path, upstream: Path
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    authenticated = "https://user:secret-token@example.invalid/glsa"
+    git(dest, "config", f"url.{upstream}.insteadOf", authenticated)
+    previous_umask = os.umask(0)
+    try:
+        sync(dest, authenticated, max_age=0)
+    finally:
+        os.umask(previous_umask)
+    marker = dest / ".git" / glsa_sync._CACHE_FILE
+    assert b"secret-token" not in marker.read_bytes()
+    assert marker.stat().st_mode & 0o777 == 0o600
+
+
+def test_explicit_relative_colon_source_stays_reusable_when_missing(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    colon_source = upstream.rename(tmp_path / "upstream:glsa")
+    monkeypatch.chdir(tmp_path)
+    sync("mirror", "./upstream:glsa")
+    shutil.rmtree(colon_source)
+    assert sync("mirror", "./upstream:glsa").reused
+
+
+def test_configured_remote_names_follow_their_current_source(
+    tmp_path: Path, upstream: Path
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    assert not sync(dest, "origin", max_age=0).reused
+    other = tmp_path / "other"
+    shutil.copytree(upstream, other)
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "new remote")
+    git(dest, "remote", "set-url", "origin", str(other))
+    assert sync(dest, "origin").file_count == 2
+    shutil.rmtree(other)
+    assert sync(dest, "origin").reused
+
+
+def test_colon_free_url_aliases_remain_valid_fetch_sources(
+    tmp_path: Path, upstream: Path
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    git(dest, "config", f"url.{upstream}.insteadOf", "glsa-alias")
+    assert not sync(dest, "glsa-alias", max_age=0).reused
+    shutil.rmtree(upstream)
+    assert sync(dest, "glsa-alias").reused
+
+
+def test_mirror_lock_wait_obeys_timeout(tmp_path: Path, upstream: Path) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    with glsa_sync._Git(dest, deadline=None).locked():
+        with pytest.raises(SyncError, match="timed out waiting for the mirror lock"):
+            sync(dest, str(upstream), timeout=0.1)
+    assert sync(dest, str(upstream)).reused
