@@ -96,7 +96,7 @@ def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     if "://" not in source_url and (
         source_url.startswith(("/", "./", "../")) or ":" not in source_url
     ):
-        source_url = str((git.dest / source_url).absolute())
+        source_url = str((git.dest.resolve() / source_url).absolute())
     source_key = hashlib.sha256(source_url.encode(errors="surrogateescape")).hexdigest()
     if not (dest / ".git").exists():
         if any(dest.iterdir()):

@@ -376,13 +376,18 @@ def test_mirror_lock_wait_obeys_timeout(tmp_path: Path, upstream: Path) -> None:
     assert sync(dest, str(upstream)).reused
 
 
+@pytest.mark.parametrize("stable_symlink", [False, True])
 def test_moved_mirror_rechecks_its_relative_remote(
-    tmp_path: Path, upstream: Path
+    tmp_path: Path, upstream: Path, stable_symlink: bool
 ) -> None:
     dest = tmp_path / "mirror"
     sync(dest, str(upstream))
+    requested_dest = dest
+    if stable_symlink:
+        requested_dest = tmp_path / "mirror-link"
+        requested_dest.symlink_to(dest, target_is_directory=True)
     git(dest, "remote", "set-url", "origin", "../upstream")
-    sync(dest, "origin", max_age=0)
+    sync(requested_dest, "origin", max_age=0)
     other_parent = tmp_path / "moved"
     other_parent.mkdir()
     other_source = other_parent / "upstream"
@@ -391,9 +396,16 @@ def test_moved_mirror_rechecks_its_relative_remote(
     git(other_source, "add", ".")
     git(other_source, "commit", "--quiet", "-m", "different relative source")
     moved = Path(shutil.move(dest, other_parent / "mirror"))
-    result = sync(moved, "origin")
+    if stable_symlink:
+        requested_dest.unlink()
+        requested_dest.symlink_to(moved, target_is_directory=True)
+    else:
+        requested_dest = moved
+    result = sync(requested_dest, "origin")
     assert not result.reused and result.file_count == 2
     assert result.new_commit == head_commit(other_source)
+    shutil.rmtree(other_source)
+    assert sync(requested_dest, "origin").reused
 
 
 @pytest.mark.parametrize("suffix", [" ", "\t", "\r", "\n"])
