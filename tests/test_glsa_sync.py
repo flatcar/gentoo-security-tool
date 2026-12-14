@@ -107,6 +107,41 @@ def test_resolves_relative_repository_paths_from_the_caller(
     assert sync("mirror", upstream.name).old_commit == head_commit("mirror")
 
 
+@pytest.mark.parametrize("config_scope", ["local", "global"])
+def test_new_mirror_source_resolution_matches_clone_configuration(
+    tmp_path: Path,
+    upstream: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config_scope: str,
+) -> None:
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", str(upstream), str(other))
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", other)
+    git(other, "add", ".")
+    git(other, "commit", "--quiet", "-m", "different source")
+    project = tmp_path / "project"
+    project.mkdir()
+    git(project, "init", "--quiet")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global-config"))
+    git(
+        project,
+        "config",
+        f"--{config_scope}",
+        f"url.{other}.insteadOf",
+        str(upstream),
+    )
+    dest = project / "mirror"
+
+    first = sync(dest, str(upstream))
+    expected_source = other if config_scope == "global" else upstream
+    assert first.new_commit == git(expected_source, "rev-parse", "HEAD")
+    second = sync(dest, str(other))
+    assert second.reused is (config_scope == "global")
+    assert second.new_commit == git(other, "rev-parse", "HEAD")
+    shutil.rmtree(other)
+    assert sync(dest, str(other)).reused
+
+
 @pytest.fixture
 def stoppable_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Put a git on PATH that hangs, and return the file it creates when stopped."""

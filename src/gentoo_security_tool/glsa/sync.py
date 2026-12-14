@@ -335,6 +335,9 @@ class _Git:
             work_tree = self.dest.absolute()
             environment["GIT_DIR"] = str(work_tree / ".git")
             environment["GIT_WORK_TREE"] = str(work_tree)
+        else:
+            # Match clone's global configuration without discovering a parent repo.
+            environment["GIT_CEILING_DIRECTORIES"] = str(self.dest.resolve().parent)
         return environment
 
 
