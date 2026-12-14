@@ -286,9 +286,17 @@ class _Git:
             if remaining <= 0:
                 raise SyncError("glsa sync: timed out")
         try:
+            # Reduced stat checks can hide edits from both status and reset --hard.
             # Text-mode newline translation would change valid Git paths.
             process = subprocess.Popen(
-                ["git", *args],
+                [
+                    "git",
+                    "-c",
+                    "core.trustctime=true",
+                    "-c",
+                    "core.checkStat=default",
+                    *args,
+                ],
                 cwd=self.dest,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

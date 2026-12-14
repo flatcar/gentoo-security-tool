@@ -4,6 +4,7 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -578,3 +579,34 @@ def test_submodule_advisories_are_not_cacheable(
         sync(dest, str(upstream), max_age=max_age)
     if not max_age:
         assert not (dest / ".git" / glsa_sync._CACHE_FILE).exists()
+
+
+@pytest.mark.parametrize("check_stat", ["default", "minimal"])
+def test_cache_checks_ctime_when_git_configuration_ignores_it(
+    tmp_path: Path, upstream: Path, check_stat: str
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    git(dest, "config", "core.trustctime", "false")
+    git(dest, "config", "core.checkStat", check_stat)
+    advisory = dest / "glsa-200409-14.xml"
+    original = advisory.read_bytes()
+    initial = advisory.stat()
+    os.utime(advisory, ns=(initial.st_atime_ns, initial.st_mtime_ns - 10_000_000_000))
+    git(dest, "update-index", "--refresh")
+    assert git(dest, "status", "--porcelain") == ""
+    cached = advisory.stat()
+    # Git builds without nanosecond stat support need a distinct ctime second.
+    time.sleep(1.05)
+    with advisory.open("r+b") as file:
+        file.write(b"!")
+    os.utime(advisory, ns=(cached.st_atime_ns, cached.st_mtime_ns))
+    assert git(dest, "status", "--porcelain") == ""
+
+    result = sync(dest, str(upstream))
+    assert not result.reused
+    assert advisory.read_bytes() == original
+    assert git(dest, "config", "core.trustctime") == "false"
+    assert git(dest, "config", "core.checkStat") == check_stat
+    shutil.rmtree(upstream)
+    assert sync(dest, str(upstream)).reused
