@@ -89,11 +89,26 @@ def sync(
 def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
     dest = git.dest
     source_url = git.source_url(repo_url)
-    if source_url == repo_url and _is_local_source(repo_url):
-        repo_url = source_url = str(Path(repo_url).absolute())
+    caller_source = None
+    if (
+        source_url == repo_url
+        and _is_local_source(repo_url)
+        and not Path(repo_url).is_absolute()
+    ):
+        caller_path = Path(repo_url).absolute()
+        mirror_path = git.dest.resolve() / source_url
+        # When both locations are absent, the saved fingerprint can identify
+        # whether an earlier call used a caller-relative source.
+        if not caller_path.exists() and not mirror_path.exists():
+            caller_source = str(caller_path)
     if _is_local_source(source_url):
         source_url = str((git.dest.resolve() / source_url).absolute())
     source_key = hashlib.sha256(source_url.encode(errors="surrogateescape")).hexdigest()
+    source_keys = {source_key}
+    if caller_source is not None:
+        source_keys.add(
+            hashlib.sha256(caller_source.encode(errors="surrogateescape")).hexdigest()
+        )
     if not (dest / ".git").exists():
         if any(dest.iterdir()):
             raise SyncError(
@@ -115,7 +130,7 @@ def _sync(git: "_Git", repo_url: str, max_age: float) -> SyncResult:
         raise SyncError(
             "glsa sync: clear assume-unchanged and skip-worktree index flags before syncing"
         )
-    if max_age and _reusable(git, source_key, old_commit, max_age):
+    if max_age and _reusable(git, source_keys, old_commit, max_age):
         return SyncResult(
             dest, False, len(find_files(dest)), old_commit, old_commit, reused=True
         )
@@ -145,7 +160,19 @@ def _reject_symlinked_advisories(dest: Path) -> None:
             )
 
 
-def _reusable(git: "_Git", source_key: str, commit: str, max_age: float) -> bool:
+def _reject_submodule_advisories(git: "_Git") -> None:
+    entries = git._run("ls-files", "--stage", "-z")
+    git._check(("ls-files",), entries)
+    for entry in entries.stdout.split("\0"):
+        if entry.startswith("160000 "):
+            submodule = entry.partition("\t")[2]
+            if find_files(git.dest / submodule):
+                raise SyncError(
+                    f"glsa sync: advisories inside submodule {submodule} cannot be cached"
+                )
+
+
+def _reusable(git: "_Git", source_keys: set[str], commit: str, max_age: float) -> bool:
     try:
         cached = json.loads(git.cache_path().read_text())
     except (FileNotFoundError, ValueError, RecursionError):
@@ -153,9 +180,11 @@ def _reusable(git: "_Git", source_key: str, commit: str, max_age: float) -> bool
     if not isinstance(cached, dict):
         return False
     fetched_at = cached.get("fetched_at")
+    cached_source_key = cached.get("source_key")
     if (
         cached.get("schema_version") != 2
-        or cached.get("source_key") != source_key
+        or not isinstance(cached_source_key, str)
+        or cached_source_key not in source_keys
         or not commit
         or cached.get("commit") != commit
         or not isinstance(fetched_at, int | float)
@@ -170,11 +199,13 @@ def _reusable(git: "_Git", source_key: str, commit: str, max_age: float) -> bool
     if status.stdout:
         return False
     _reject_symlinked_advisories(git.dest)
+    _reject_submodule_advisories(git)
     return True
 
 
 def _save_cache(git: "_Git", source_key: str, result: SyncResult) -> None:
     _reject_symlinked_advisories(git.dest)
+    _reject_submodule_advisories(git)
     if not result.file_count or not result.new_commit:
         raise SyncError("glsa sync: mirror contains no advisories or commit")
     descriptor = os.open(git.cache_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

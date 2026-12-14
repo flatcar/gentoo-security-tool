@@ -168,7 +168,17 @@ def test_fresh_mirror_never_contacts_upstream(
 
 
 @pytest.mark.parametrize(
-    "damage", ["expired", "future", "malformed", "missing", "edited", "deleted", "head"]
+    "damage",
+    [
+        "expired",
+        "future",
+        "malformed",
+        "malformed-key",
+        "missing",
+        "edited",
+        "deleted",
+        "head",
+    ],
 )
 def test_unusable_mirrors_are_refreshed(
     tmp_path: Path, upstream: Path, damage: str
@@ -182,6 +192,10 @@ def test_unusable_mirrors_are_refreshed(
         marker.write_text(json.dumps(cached))
     elif damage == "malformed":
         marker.write_text("{")
+    elif damage == "malformed-key":
+        cached = json.loads(marker.read_text())
+        cached["source_key"] = []
+        marker.write_text(json.dumps(cached))
     elif damage == "missing":
         marker.unlink()
     elif damage == "edited":
@@ -489,3 +503,78 @@ def test_legacy_cache_cannot_reuse_external_advisory_targets(
     shutil.rmtree(upstream)
     with pytest.raises(SyncError, match="symlinked advisory"):
         sync(dest, str(upstream))
+
+
+def test_destination_relative_fetch_retains_its_offline_identity(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    caller = tmp_path / "caller" / "nested"
+    caller.mkdir(parents=True)
+    monkeypatch.chdir(caller)
+    assert not Path("../upstream").exists()
+    result = sync(dest, "../upstream", max_age=0)
+    assert not result.reused and result.new_commit == head_commit(upstream)
+    shutil.rmtree(upstream)
+    assert sync(dest, "../upstream").reused
+
+
+def test_existing_mirror_relative_source_overrides_absent_caller_cache(
+    tmp_path: Path, upstream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caller = tmp_path / "caller" / "nested"
+    caller.mkdir(parents=True)
+    caller_source = upstream.rename(caller.parent / "upstream")
+    monkeypatch.chdir(caller)
+    dest = tmp_path / "cache" / "mirror"
+    sync(dest, "../upstream")
+    saved = caller_source.rename(tmp_path / "saved")
+    mirror_source = dest.parent / "upstream"
+    shutil.copytree(saved, mirror_source)
+    shutil.copy(DATA / "glsa" / "glsa-202604-03.xml", mirror_source)
+    git(mirror_source, "add", ".")
+    git(mirror_source, "commit", "--quiet", "-m", "mirror-relative source")
+    result = sync(dest, "../upstream")
+    assert not result.reused and result.file_count == 2
+    assert result.new_commit == head_commit(mirror_source)
+
+
+@pytest.mark.parametrize("max_age", [glsa_sync.DEFAULT_MAX_AGE_SECONDS, 0])
+def test_submodule_advisories_are_not_cacheable(
+    tmp_path: Path, upstream: Path, max_age: float
+) -> None:
+    module = tmp_path / "module"
+    shutil.copytree(upstream, module)
+    git(
+        upstream,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--quiet",
+        str(module),
+        "nested",
+    )
+    git(upstream, "config", "--file", ".gitmodules", "submodule.nested.ignore", "all")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "ignored advisory submodule")
+    dest = tmp_path / "mirror"
+    sync(dest, str(upstream))
+    git(
+        dest,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+        "--quiet",
+    )
+    (dest / "nested" / "glsa-200409-14.xml").write_text("<hidden edit")
+    assert git(dest, "status", "--porcelain") == ""
+    if max_age:
+        shutil.rmtree(upstream)
+    with pytest.raises(SyncError, match="advisories inside submodule"):
+        sync(dest, str(upstream), max_age=max_age)
+    if not max_age:
+        assert not (dest / ".git" / glsa_sync._CACHE_FILE).exists()
