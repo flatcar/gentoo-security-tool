@@ -111,7 +111,20 @@ gentoo-security-tool bugzilla match --snapshot bugzilla-data.json \
 ```
 
 `glsa sync` keeps a shallow clone of Gentoo's GLSA repository, and an update
-discards local changes in it. `glsa match` fails if any GLSA file is invalid;
+discards local changes in it. A clean mirror from the same repository younger
+than `--max-age` is reused without contacting upstream. Both sync commands
+default to a day of freshness; `--max-age 0` forces fresh upstream data and
+never falls back to stale data on failure. GLSA freshness is recorded only
+after a successful sync, separately from advisory commit dates.
+An initial clone is followed by a fetch using its initialized configuration,
+so conditional Git URL rewrites agree with the recorded source fingerprint.
+Concurrent syncs of one mirror are serialized. Clear any `assume-unchanged` or
+`skip-worktree` index flags before syncing, since Git can otherwise hide local
+advisory edits. Source identities are stored as fingerprints, not URLs.
+Git replacement refs are ignored when validating and updating mirrors.
+Symlinked advisories and advisories inside initialized submodules are rejected
+because a clean top-level Git tree does not establish their contents.
+`glsa match` fails if any GLSA file is invalid;
 `--allow-glsa-errors` skips such files and lists them in the output, but still fails if none parse.
 
 `bugzilla sync` searches security-report titles for every package of the given

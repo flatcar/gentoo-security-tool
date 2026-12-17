@@ -1,9 +1,10 @@
 """Keep a Bugzilla snapshot covering a set of packages, reusing a fresh one."""
 
 import logging
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from gentoo_security_tool.bugzilla import client
@@ -54,9 +55,12 @@ def sync(
     """
     if not str(path).strip():
         raise BugzillaError("bugzilla sync: snapshot path must not be empty")
+    if not math.isfinite(max_age) or max_age < 0:
+        raise BugzillaError("bugzilla sync: max_age must be finite and nonnegative")
     path = Path(path)
     base_url = snapshots.parse_base_url(base_url.rstrip("/") or DEFAULT_BASE_URL)
     names = sorted(set(package_names))
+    snapshots.check_package_scope(names)
     previous = _reusable_snapshot(path, base_url, max_age)
     if previous is not None:
         names = previous.missing_packages(names)
@@ -89,8 +93,8 @@ def _reusable_snapshot(path: Path, base_url: str, max_age: float) -> Snapshot | 
         return None
     except BugzillaError as error:
         raise UnreadableSnapshot(path, error) from error
-    age = datetime.now(UTC) - cached.fetched_at
-    if not timedelta(0) <= age < timedelta(seconds=max_age):
+    age = (datetime.now(UTC) - cached.fetched_at).total_seconds()
+    if not 0 <= age < max_age:
         return None
     if snapshots.parse_base_url(cached.base_url) != base_url:
         return None

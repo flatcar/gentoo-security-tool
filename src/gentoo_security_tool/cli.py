@@ -119,13 +119,26 @@ def glsa() -> None:
     show_default=True,
     help="Maximum time, e.g. 300 or 5m; 0 means no limit.",
 )
+@click.option(
+    "--max-age",
+    type=Duration(),
+    default=glsa_sync.DEFAULT_MAX_AGE_SECONDS,
+    show_default=True,
+    help="Reuse a clean mirror younger than this; 0 forces an upstream update.",
+)
 @_reports_errors
-def glsa_sync_command(dest: str, repo: str, timeout: float) -> None:
-    """Clone or update a shallow GLSA mirror. Updates discard local changes."""
+def glsa_sync_command(dest: str, repo: str, timeout: float, max_age: float) -> None:
+    """Clone or update a shallow GLSA mirror.
+
+    Fresh, clean mirrors of the same repository are reused without requests.
+    Updates discard local changes.
+    """
     with console.status("Syncing the GLSA mirror..."):
-        result = glsa_sync.sync(dest, repo, timeout or None)
+        result = glsa_sync.sync(dest, repo, timeout or None, max_age=max_age)
     new = result.new_commit[:12]
-    if result.cloned:
+    if result.reused:
+        message = f"Reused the GLSA mirror at {dest} without requests ({new})"
+    elif result.cloned:
         message = f"Cloned the GLSA mirror at {dest} ({new})"
     elif result.old_commit == result.new_commit:
         message = f"The GLSA mirror at {dest} is already up to date"

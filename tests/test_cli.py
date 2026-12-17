@@ -94,6 +94,25 @@ def test_glsa_sync_rejects_an_empty_dest() -> None:
     assert code == 1 and "dest must not be empty" in err
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_glsa_sync_reuses_and_forces_refresh(tmp_path: Path) -> None:
+    from test_glsa_sync import git
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    git(upstream, "init", "--quiet")
+    shutil.copy(DATA / "glsa" / "glsa-200409-14.xml", upstream)
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "advisory")
+    args = ("glsa", "sync", "--repo", upstream, "--dest", tmp_path / "mirror")
+    assert run(*args)[0] == 0
+    shutil.rmtree(upstream)
+    code, _, err = run(*args)
+    assert code == 0 and "without requests" in err
+    code, _, err = run(*args, "--max-age", "0")
+    assert code == 1 and "git fetch failed" in err
+
+
 def test_bugzilla_sync_reuses_and_extends_snapshots(
     write_sbom: Callable[..., Path],
     tmp_path: Path,
