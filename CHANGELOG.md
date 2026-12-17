@@ -1,3 +1,9 @@
+# [1.1.0](https://github.com/flatcar/gentoo-security-tool/compare/v1.0.0...v1.1.0) (2026-12-17)
+
+### Features
+
+* **sync:** reuse fresh local advisory sources ([#5](https://github.com/flatcar/gentoo-security-tool/issues/5)) ([7d2b484](https://github.com/flatcar/gentoo-security-tool/commit/7d2b4842701a89a638711283eecc3bf3c439f173))
+
 # 1.0.0 (2026-12-11)
 
 ### Bug Fixes
